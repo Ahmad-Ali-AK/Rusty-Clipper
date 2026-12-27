@@ -1,0 +1,18 @@
+[package]
+name = "clipit-win-rs"
+version = "2.1.0"
+edition = "2021"
+authors = ["Ahmad Ali <https://github.com/Ahmad-Ali-AK/Rusty-Clipper>"]
+description = "Rusty Clipper - Fast Windows 10 style clipboard manager for Linux (pure Rust)"
+license = "MIT"
+
+[[bin]]
+name = "clipit-win"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

@@ -1,0 +1,430 @@
+//! SQLite clipboard history store (via dynamic `libsqlite3.so.0`).
+//! Low-memory configuration: WAL mode + 512 KB page cache cap.
+
+use std::ffi::{c_void, CStr, CString};
+use std::fs;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::ffi::{sqlite, SQLITE_DONE, SQLITE_OK, SQLITE_ROW, SQLITE_TRANSIENT};
+
+#[derive(Clone, Debug)]
+pub struct HistoryItem {
+    pub id: i64,
+    pub content: String,
+    pub preview: String,
+    pub digest: String,
+    pub pinned: bool,
+    pub created_at: f64,
+}
+
+pub fn now_secs() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+pub fn format_time_ago(ts: f64) -> String {
+    let diff = (now_secs() - ts).max(0.0) as i64;
+    if diff < 10 {
+        "just now".to_string()
+    } else if diff < 60 {
+        format!("{diff}s ago")
+    } else if diff < 3600 {
+        format!("{}m ago", diff / 60)
+    } else if diff < 86400 {
+        format!("{}h ago", diff / 3600)
+    } else {
+        let days = diff / 86400;
+        if days == 1 {
+            "yesterday".to_string()
+        } else {
+            format!("{days}d ago")
+        }
+    }
+}
+
+pub fn make_preview(text: &str, max_chars: usize) -> String {
+    let lines: Vec<&str> = text
+        .trim()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(4)
+        .collect();
+    let compact = if lines.is_empty() {
+        text.trim().to_string()
+    } else {
+        lines.join("\n")
+    };
+    if compact.chars().count() > max_chars {
+        let mut s: String = compact.chars().take(max_chars.saturating_sub(1)).collect();
+        s.push('…');
+        s
+    } else {
+        compact
+    }
+}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64) * 8;
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+
+    let mut hex = String::with_capacity(64);
+    for word in h {
+        hex.push_str(&format!("{word:08x}"));
+    }
+    hex
+}
+
+pub fn text_digest(text: &str) -> String {
+    let mut buf = Vec::with_capacity(5 + text.len());
+    buf.extend_from_slice(b"text:");
+    buf.extend_from_slice(text.as_bytes());
+    sha256_hex(&buf)
+}
+
+pub struct HistoryStore {
+    db: *mut c_void,
+}
+
+unsafe fn col_string(stmt: *mut c_void, idx: i32) -> String {
+    let p = (sqlite().column_text)(stmt, idx);
+    if p.is_null() {
+        return String::new();
+    }
+    CStr::from_ptr(p as *const _).to_string_lossy().into_owned()
+}
+
+impl HistoryStore {
+    pub fn open(data_dir: &Path) -> Self {
+        let _ = fs::create_dir_all(data_dir);
+        let db_path = data_dir.join("history.db");
+        let cpath = CString::new(db_path.to_string_lossy().as_bytes()).unwrap();
+        let mut db: *mut c_void = std::ptr::null_mut();
+        unsafe {
+            let rc = (sqlite().open)(cpath.as_ptr(), &mut db);
+            assert!(rc == SQLITE_OK && !db.is_null(), "Failed to open SQLite DB");
+        }
+        let store = Self { db };
+        store.exec("PRAGMA journal_mode=WAL;");
+        store.exec("PRAGMA synchronous=NORMAL;");
+        store.exec("PRAGMA cache_size=-512;");
+        store.exec("PRAGMA temp_store=MEMORY;");
+        store.exec(
+            "CREATE TABLE IF NOT EXISTS items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                content TEXT NOT NULL,
+                preview TEXT NOT NULL,
+                digest TEXT NOT NULL UNIQUE,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                byte_size INTEGER NOT NULL DEFAULT 0,
+                width INTEGER NOT NULL DEFAULT 0,
+                height INTEGER NOT NULL DEFAULT 0,
+                thumb_name TEXT
+            );",
+        );
+        store.exec("CREATE INDEX IF NOT EXISTS idx_items_sort ON items (pinned DESC, created_at DESC);");
+        store.exec("CREATE INDEX IF NOT EXISTS idx_items_created ON items (created_at DESC);");
+        store
+    }
+
+    fn exec(&self, sql: &str) {
+        let csql = CString::new(sql).unwrap();
+        unsafe {
+            let mut err: *mut std::ffi::c_char = std::ptr::null_mut();
+            let _ = (sqlite().exec)(self.db, csql.as_ptr(), std::ptr::null_mut(), std::ptr::null_mut(), &mut err);
+            if !err.is_null() {
+                (sqlite().free)(err as *mut c_void);
+            }
+        }
+    }
+
+    fn prepare(&self, sql: &str) -> *mut c_void {
+        let csql = CString::new(sql).unwrap();
+        let mut stmt: *mut c_void = std::ptr::null_mut();
+        unsafe {
+            let rc = (sqlite().prepare_v2)(self.db, csql.as_ptr(), -1, &mut stmt, std::ptr::null_mut());
+            assert!(rc == SQLITE_OK && !stmt.is_null(), "SQLite prepare failed");
+        }
+        stmt
+    }
+
+    pub fn add_text(
+        &self,
+        text: &str,
+        max_items: usize,
+        max_bytes: usize,
+        ignore_whitespace_only: bool,
+    ) -> Option<i64> {
+        if text.is_empty() || text.len() > max_bytes {
+            return None;
+        }
+        if ignore_whitespace_only && text.trim().is_empty() {
+            return None;
+        }
+        let digest = text_digest(text);
+        let preview = make_preview(text, 240);
+        let now = now_secs();
+        let mut item_id: Option<i64> = None;
+
+        unsafe {
+            let sel = self.prepare("SELECT id FROM items WHERE digest = ?");
+            (sqlite().bind_text)(sel, 1, digest.as_ptr() as *const _, digest.len() as i32, SQLITE_TRANSIENT);
+            if (sqlite().step)(sel) == SQLITE_ROW {
+                item_id = Some((sqlite().column_int64)(sel, 0));
+            }
+            (sqlite().finalize)(sel);
+
+            if let Some(id) = item_id {
+                let upd = self.prepare("UPDATE items SET created_at = ?, preview = ? WHERE id = ?");
+                (sqlite().bind_double)(upd, 1, now);
+                (sqlite().bind_text)(upd, 2, preview.as_ptr() as *const _, preview.len() as i32, SQLITE_TRANSIENT);
+                (sqlite().bind_int64)(upd, 3, id);
+                (sqlite().step)(upd);
+                (sqlite().finalize)(upd);
+            } else {
+                let ins = self.prepare(
+                    "INSERT INTO items (kind, content, preview, digest, pinned, created_at, byte_size) VALUES ('text', ?, ?, ?, 0, ?, ?)",
+                );
+                (sqlite().bind_text)(ins, 1, text.as_ptr() as *const _, text.len() as i32, SQLITE_TRANSIENT);
+                (sqlite().bind_text)(ins, 2, preview.as_ptr() as *const _, preview.len() as i32, SQLITE_TRANSIENT);
+                (sqlite().bind_text)(ins, 3, digest.as_ptr() as *const _, digest.len() as i32, SQLITE_TRANSIENT);
+                (sqlite().bind_double)(ins, 4, now);
+                (sqlite().bind_int64)(ins, 5, text.len() as i64);
+                if (sqlite().step)(ins) == SQLITE_DONE {
+                    item_id = Some((sqlite().last_insert_rowid)(self.db));
+                }
+                (sqlite().finalize)(ins);
+            }
+        }
+        self.trim(max_items);
+        item_id
+    }
+
+    pub fn list_items(&self, query: &str, pinned_on_top: bool, limit: usize) -> Vec<HistoryItem> {
+        let order = if pinned_on_top { "pinned DESC, created_at DESC" } else { "created_at DESC" };
+        let q = query.trim();
+        let mut out = Vec::new();
+        unsafe {
+            let stmt = if q.is_empty() {
+                let sql = format!(
+                    "SELECT id, content, preview, digest, pinned, created_at FROM items WHERE kind = 'text' ORDER BY {order} LIMIT ?"
+                );
+                let s = self.prepare(&sql);
+                (sqlite().bind_int64)(s, 1, limit as i64);
+                s
+            } else {
+                let escaped = q
+                    .replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_");
+                let like = format!("%{escaped}%");
+                let sql = format!(
+                    "SELECT id, content, preview, digest, pinned, created_at FROM items WHERE kind = 'text' AND (content LIKE ? ESCAPE '\\' COLLATE NOCASE OR preview LIKE ? ESCAPE '\\' COLLATE NOCASE) ORDER BY {order} LIMIT ?"
+                );
+                let s = self.prepare(&sql);
+                (sqlite().bind_text)(s, 1, like.as_ptr() as *const _, like.len() as i32, SQLITE_TRANSIENT);
+                (sqlite().bind_text)(s, 2, like.as_ptr() as *const _, like.len() as i32, SQLITE_TRANSIENT);
+                (sqlite().bind_int64)(s, 3, limit as i64);
+                s
+            };
+            while (sqlite().step)(stmt) == SQLITE_ROW {
+                out.push(HistoryItem {
+                    id: (sqlite().column_int64)(stmt, 0),
+                    content: col_string(stmt, 1),
+                    preview: col_string(stmt, 2),
+                    digest: col_string(stmt, 3),
+                    pinned: (sqlite().column_int64)(stmt, 4) != 0,
+                    created_at: (sqlite().column_double)(stmt, 5),
+                });
+            }
+            (sqlite().finalize)(stmt);
+        }
+        out
+    }
+
+    pub fn toggle_pin(&self, item_id: i64) -> bool {
+        let mut new_state = false;
+        unsafe {
+            let sel = self.prepare("SELECT pinned FROM items WHERE id = ?");
+            (sqlite().bind_int64)(sel, 1, item_id);
+            if (sqlite().step)(sel) == SQLITE_ROW {
+                new_state = (sqlite().column_int64)(sel, 0) == 0;
+            }
+            (sqlite().finalize)(sel);
+
+            let upd = self.prepare("UPDATE items SET pinned = ? WHERE id = ?");
+            (sqlite().bind_int64)(upd, 1, if new_state { 1 } else { 0 });
+            (sqlite().bind_int64)(upd, 2, item_id);
+            (sqlite().step)(upd);
+            (sqlite().finalize)(upd);
+        }
+        new_state
+    }
+
+    pub fn delete_item(&self, item_id: i64) {
+        unsafe {
+            let del = self.prepare("DELETE FROM items WHERE id = ?");
+            (sqlite().bind_int64)(del, 1, item_id);
+            (sqlite().step)(del);
+            (sqlite().finalize)(del);
+        }
+    }
+
+    pub fn clear_unpinned(&self) -> i32 {
+        unsafe {
+            let del = self.prepare("DELETE FROM items WHERE pinned = 0");
+            (sqlite().step)(del);
+            (sqlite().finalize)(del);
+            (sqlite().changes)(self.db)
+        }
+    }
+
+    pub fn trim(&self, max_items: usize) {
+        let keep = max_items.max(5) as i64;
+        unsafe {
+            let del = self.prepare(
+                "DELETE FROM items WHERE id IN (
+                    SELECT id FROM items WHERE pinned = 0 ORDER BY created_at DESC LIMIT -1 OFFSET ?
+                )",
+            );
+            (sqlite().bind_int64)(del, 1, keep);
+            (sqlite().step)(del);
+            (sqlite().finalize)(del);
+        }
+    }
+
+    pub fn stats(&self) -> (i64, i64) {
+        let mut total = 0;
+        let mut pinned = 0;
+        unsafe {
+            let sel = self.prepare("SELECT COUNT(*), COALESCE(SUM(pinned), 0) FROM items");
+            if (sqlite().step)(sel) == SQLITE_ROW {
+                total = (sqlite().column_int64)(sel, 0);
+                pinned = (sqlite().column_int64)(sel, 1);
+            }
+            (sqlite().finalize)(sel);
+        }
+        (total, pinned)
+    }
+}
+
+impl Drop for HistoryStore {
+    fn drop(&mut self) {
+        if !self.db.is_null() {
+            unsafe {
+                (sqlite().close)(self.db);
+            }
+            self.db = std::ptr::null_mut();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn storage_lifecycle() {
+        let dir = std::env::temp_dir().join(format!("clipit_store_test_{}", std::process::id()));
+        let store = HistoryStore::open(&dir);
+
+        assert!(store.add_text("   \n\t ", 50, 1024, true).is_none());
+        let a = store.add_text("Hello world", 50, 1024, true).unwrap();
+        let b = store.add_text("Second clip", 50, 1024, true).unwrap();
+
+        let a2 = store.add_text("Hello world", 50, 1024, true).unwrap();
+        assert_eq!(a, a2);
+        let items = store.list_items("", true, 50);
+        assert_eq!(items[0].content, "Hello world");
+        assert_eq!(items[1].content, "Second clip");
+
+        assert!(store.toggle_pin(b));
+        assert_eq!(store.clear_unpinned(), 1);
+        assert_eq!(store.stats(), (1, 1));
+
+        for i in 0..10 {
+            store.add_text(&format!("clip {i}"), 5, 1024, true);
+        }
+        assert_eq!(store.stats(), (6, 1));
+
+        let matches = store.list_items("clip 9", true, 50);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].content, "clip 9");
+
+        // Special characters in search (% and _ and case-insensitive)
+        store.add_text("100%_fast_rust", 50, 1024, true);
+        assert_eq!(store.list_items("100%_FAST", true, 50).len(), 1);
+        assert_eq!(store.list_items("%_", true, 50).len(), 1);
+
+        drop(store);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sha256_known_vector() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
+}
