@@ -25,23 +25,84 @@ pub fn now_secs() -> f64 {
         .unwrap_or(0.0)
 }
 
+#[repr(C)]
+struct Tm {
+    tm_sec: i32,
+    tm_min: i32,
+    tm_hour: i32,
+    tm_mday: i32,
+    tm_mon: i32,
+    tm_year: i32,
+    tm_wday: i32,
+    tm_yday: i32,
+    tm_isdst: i32,
+    tm_gmtoff: i64,
+    tm_zone: *const std::ffi::c_char,
+}
+
+extern "C" {
+    fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
+}
+
 pub fn format_time_ago(ts: f64) -> String {
-    let diff = (now_secs() - ts).max(0.0) as i64;
-    if diff < 10 {
-        "just now".to_string()
-    } else if diff < 60 {
-        format!("{diff}s ago")
-    } else if diff < 3600 {
-        format!("{}m ago", diff / 60)
-    } else if diff < 86400 {
-        format!("{}h ago", diff / 3600)
+    let t = ts as i64;
+    let now = now_secs() as i64;
+    let mut tm = Tm {
+        tm_sec: 0,
+        tm_min: 0,
+        tm_hour: 0,
+        tm_mday: 0,
+        tm_mon: 0,
+        tm_year: 0,
+        tm_wday: 0,
+        tm_yday: 0,
+        tm_isdst: 0,
+        tm_gmtoff: 0,
+        tm_zone: std::ptr::null(),
+    };
+    let mut now_tm = Tm {
+        tm_sec: 0,
+        tm_min: 0,
+        tm_hour: 0,
+        tm_mday: 0,
+        tm_mon: 0,
+        tm_year: 0,
+        tm_wday: 0,
+        tm_yday: 0,
+        tm_isdst: 0,
+        tm_gmtoff: 0,
+        tm_zone: std::ptr::null(),
+    };
+
+    let (ok_t, ok_now) = unsafe {
+        (
+            !localtime_r(&t, &mut tm).is_null(),
+            !localtime_r(&now, &mut now_tm).is_null(),
+        )
+    };
+    if !ok_t {
+        return String::new();
+    }
+
+    let ampm = if tm.tm_hour >= 12 { "PM" } else { "AM" };
+    let hour12 = match tm.tm_hour % 12 {
+        0 => 12,
+        h => h,
+    };
+    let time_str = format!("{hour12}:{:02} {ampm}", tm.tm_min);
+
+    if ok_now && tm.tm_year == now_tm.tm_year && tm.tm_yday == now_tm.tm_yday {
+        return time_str;
+    }
+
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let mon = MONTHS.get(tm.tm_mon as usize).copied().unwrap_or("");
+    if ok_now && tm.tm_year == now_tm.tm_year {
+        format!("{mon} {}, {time_str}", tm.tm_mday)
     } else {
-        let days = diff / 86400;
-        if days == 1 {
-            "yesterday".to_string()
-        } else {
-            format!("{days}d ago")
-        }
+        format!("{mon} {}, {} {time_str}", tm.tm_mday, tm.tm_year + 1900)
     }
 }
 
