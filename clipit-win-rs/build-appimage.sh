@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+RS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$RS_DIR/.." && pwd)"
+PKG_NAME="clipit-win"
+APP_NAME="Rusty-Clipper"
+VERSION="2.1.0"
+ARCH="$(uname -m)"
+BIN_PATH="$RS_DIR/target/release/clipit-win"
+BUILD_ROOT="$(mktemp -d)"
+APPDIR="$BUILD_ROOT/AppDir"
+OUT_APPIMAGE="$ROOT_DIR/${APP_NAME}-${VERSION}-${ARCH}.AppImage"
+
+trap 'rm -rf "$BUILD_ROOT"' EXIT
+
+if [ ! -f "$BIN_PATH" ]; then
+    echo "Release binary not found, building..."
+    CARGO_BIN="${CARGO:-$(command -v cargo || echo "$HOME/.cargo/bin/cargo")}"
+    RUSTFLAGS="-C link-arg=-Wl,--gc-sections -C link-arg=-Wl,--as-needed -C link-arg=-Wl,-O1" \
+      "$CARGO_BIN" build --release --manifest-path "$RS_DIR/Cargo.toml"
+fi
+
+mkdir -p \
+  "$APPDIR/usr/bin" \
+  "$APPDIR/usr/share/applications" \
+  "$APPDIR/usr/share/icons/hicolor/scalable/apps"
+
+cp "$BIN_PATH" "$APPDIR/usr/bin/$PKG_NAME"
+chmod 0755 "$APPDIR/usr/bin/$PKG_NAME"
+
+cp "$ROOT_DIR/assets/clipit-win.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/clipit-win.svg"
+cp "$ROOT_DIR/assets/clipit-win.svg" "$APPDIR/clipit-win.svg"
+ln -sf "clipit-win.svg" "$APPDIR/.DirIcon"
+
+cat > "$APPDIR/clipit-win.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Rusty Clipper
+Comment=Fast Windows 10 style clipboard manager (Rust) with Win+V history
+Exec=clipit-win --toggle
+Icon=clipit-win
+Terminal=false
+StartupNotify=false
+Categories=Utility;
+EOF
+cp "$APPDIR/clipit-win.desktop" "$APPDIR/usr/share/applications/clipit-win.desktop"
+
+cat > "$APPDIR/AppRun" <<'EOF'
+#!/usr/bin/env sh
+HERE="$(dirname "$(readlink -f "$0")")"
+export PATH="$HERE/usr/bin:$PATH"
+exec "$HERE/usr/bin/clipit-win" "$@"
+EOF
+chmod 0755 "$APPDIR/AppRun"
+
+APPIMAGETOOL="${APPIMAGETOOL:-$(command -v appimagetool || true)}"
+if [ -z "$APPIMAGETOOL" ]; then
+    echo "appimagetool not found in PATH."
+    echo "Install it from https://github.com/AppImage/appimagetool/releases and re-run this script."
+    exit 1
+fi
+
+ARCH="$ARCH" "$APPIMAGETOOL" "$APPDIR" "$OUT_APPIMAGE"
+echo "Created: $OUT_APPIMAGE"
+ls -lh "$OUT_APPIMAGE"

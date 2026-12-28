@@ -14,8 +14,9 @@ OUT_DEB="$ROOT_DIR/${PKG_NAME}_${VERSION}_${ARCH}.deb"
 trap 'rm -rf "$BUILD_ROOT"' EXIT
 
 echo "Building size-optimized release binary..."
+CARGO_BIN="${CARGO:-$(command -v cargo || echo "$HOME/.cargo/bin/cargo")}"
 RUSTFLAGS="-C link-arg=-Wl,--gc-sections -C link-arg=-Wl,--as-needed -C link-arg=-Wl,-O1" \
-  "$HOME/.cargo/bin/cargo" build --release --manifest-path "$RS_DIR/Cargo.toml"
+  "$CARGO_BIN" build --release --manifest-path "$RS_DIR/Cargo.toml"
 
 strip --strip-all --remove-section=.comment --remove-section=.note --remove-section=.note.ABI-tag --remove-section=.note.gnu.build-id "$BIN_PATH" 2>/dev/null || strip --strip-all "$BIN_PATH"
 
