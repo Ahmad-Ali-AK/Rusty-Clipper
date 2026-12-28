@@ -1,0 +1,12 @@
+/home/ahmed/Documents/GitHub/Rusty-Clipper/clipit-win-rs/target/release/build/clipit-win-rs/0088dc4e97d2f6aa/out/clipit_win.d: src/main.rs src/config.rs src/css.rs src/ffi.rs src/hotkey.rs src/settings.rs src/storage.rs src/x11.rs
+
+/home/ahmed/Documents/GitHub/Rusty-Clipper/clipit-win-rs/target/release/build/clipit-win-rs/0088dc4e97d2f6aa/out/clipit_win: src/main.rs src/config.rs src/css.rs src/ffi.rs src/hotkey.rs src/settings.rs src/storage.rs src/x11.rs
+
+src/main.rs:
+src/config.rs:
+src/css.rs:
+src/ffi.rs:
+src/hotkey.rs:
+src/settings.rs:
+src/storage.rs:
+src/x11.rs:

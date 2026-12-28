@@ -18,7 +18,7 @@ use std::time::Duration;
 use config::{default_data_dir, Config};
 use css::{DARK_CSS, LIGHT_CSS};
 use ffi::{
-    add_class, connect_signal, cstr, gtk, GdkEventButton, GdkEventKey, GdkRectangle,
+    add_class, connect_signal, cstr, gtk, remove_class, GdkEventButton, GdkEventKey, GdkRectangle,
     GDK_CONTROL_MASK, GDK_CURRENT_TIME, GDK_KEY_DELETE, GDK_KEY_DOWN, GDK_KEY_ESCAPE,
     GDK_KEY_F_LOWER, GDK_KEY_F_UPPER, GDK_KEY_KP_ENTER, GDK_KEY_P_LOWER, GDK_KEY_P_UPPER,
     GDK_KEY_RETURN, GDK_KEY_UP, GDK_MOD1_MASK, GDK_WINDOW_TYPE_HINT_UTILITY, GTK_ALIGN_START,
@@ -28,11 +28,11 @@ use ffi::{
 };
 use hotkey::ensure_cinnamon_keybinding;
 use settings::{show_settings_dialog, DialogWidgets};
-use storage::{format_time_ago, text_digest, HistoryItem, HistoryStore};
+use storage::{format_time_ago, image_digest, text_digest, HistoryItem, HistoryStore};
 use x11::X11Helper;
 
 pub const APP_NAME: &str = "Rusty Clipper";
-pub const VERSION: &str = "2.1.0";
+pub const VERSION: &str = "3.4.0";
 pub const AUTHOR: &str = "Ahmad Ali";
 pub const GITHUB_URL: &str = "https://github.com/Ahmad-Ali-AK/Rusty-Clipper";
 pub const DEDICATION: &str = "Made with Love from Pakistan 🇵🇰";
@@ -64,6 +64,7 @@ struct AppState {
     bound_hotkey: Option<String>,
     displayed_items: Vec<HistoryItem>,
     row_widgets: Vec<(*mut c_void, i64)>,
+    capture_timer_id: u32,
 }
 
 static mut APP: *mut AppState = std::ptr::null_mut();
@@ -145,7 +146,13 @@ extern "C" fn idle_quit(_d: *mut c_void) -> c_int {
     }
     0
 }
-extern "C" fn idle_capture_clipboard(_d: *mut c_void) -> c_int { unsafe { capture_clipboard(); } 0 }
+extern "C" fn idle_capture_clipboard(_d: *mut c_void) -> c_int {
+    unsafe {
+        app().capture_timer_id = 0;
+        capture_clipboard();
+    }
+    0
+}
 
 unsafe fn apply_theme() {
     let a = app();
@@ -215,28 +222,104 @@ unsafe fn open_settings(initial_tab: c_int) {
 
 unsafe fn capture_clipboard() {
     let a = app();
+    let g = gtk();
     if a.config.paused {
         return;
     }
-    let p = (gtk().gtk_clipboard_wait_for_text)(a.clipboard);
-    if p.is_null() {
-        return;
-    }
-    let text = CStr::from_ptr(p).to_string_lossy().into_owned();
-    (gtk().g_free)(p as *mut c_void);
 
-    let digest = text_digest(&text);
-    if a.last_written_digest.as_deref() == Some(digest.as_str()) {
-        a.last_written_digest = None;
-        return;
+    // 1) Try text first
+    let p = (g.gtk_clipboard_wait_for_text)(a.clipboard);
+    if !p.is_null() {
+        let text = CStr::from_ptr(p).to_string_lossy().into_owned();
+        (g.g_free)(p as *mut c_void);
+        if !text.is_empty() {
+            let digest = text_digest(&text);
+            if a.last_written_digest.as_deref() == Some(digest.as_str()) {
+                a.last_written_digest = None;
+                return;
+            }
+            let _ = a.store.add_text(&text, a.config.max_items, a.config.max_text_bytes, a.config.ignore_whitespace_only);
+            return;
+        }
     }
-    let _ = a.store.add_text(&text, a.config.max_items, a.config.max_text_bytes, a.config.ignore_whitespace_only);
+
+    // 2) Try image / screenshot from clipboard
+    if let (Some(wait_img), Some(get_w), Some(get_h), Some(save_pb)) = (
+        g.gtk_clipboard_wait_for_image,
+        g.gdk_pixbuf_get_width,
+        g.gdk_pixbuf_get_height,
+        g.gdk_pixbuf_save,
+    ) {
+        let pixbuf = wait_img(a.clipboard);
+        if !pixbuf.is_null() {
+            let w = get_w(pixbuf);
+            let h = get_h(pixbuf);
+            if w > 0 && h > 0 {
+                let digest = if let (Some(get_px), Some(get_len)) = (g.gdk_pixbuf_get_pixels, g.gdk_pixbuf_get_byte_length) {
+                    let px = get_px(pixbuf);
+                    let len = get_len(pixbuf);
+                    if !px.is_null() && len > 0 {
+                        image_digest(std::slice::from_raw_parts(px, len), w, h)
+                    } else {
+                        image_digest(&[], w, h)
+                    }
+                } else {
+                    image_digest(&[], w, h)
+                };
+
+                if a.last_written_digest.as_deref() == Some(digest.as_str()) {
+                    a.last_written_digest = None;
+                    (g.g_object_unref)(pixbuf);
+                    return;
+                }
+
+                let short = &digest[..16];
+                let file_name = format!("{short}.png");
+                let thumb_name = format!("{short}_thumb.png");
+                let full_path = a.store.images_dir().join(&file_name);
+                let thumb_path = a.store.images_dir().join(&thumb_name);
+                let png_type = cstr("png");
+                let mut err: *mut c_void = std::ptr::null_mut();
+
+                let saved = if full_path.exists() {
+                    1
+                } else {
+                    save_pb(pixbuf, cstr(&full_path.to_string_lossy()).as_ptr(), png_type.as_ptr(), &mut err, std::ptr::null::<c_char>())
+                };
+
+                if saved != 0 {
+                    if !thumb_path.exists() {
+                        if let Some(scale) = g.gdk_pixbuf_scale_simple {
+                            let max_w = 280.0;
+                            let max_h = 110.0;
+                            let ratio = (max_w / w as f64).min(max_h / h as f64).min(1.0);
+                            let tw = ((w as f64 * ratio) as c_int).max(1);
+                            let th = ((h as f64 * ratio) as c_int).max(1);
+                            let scaled = scale(pixbuf, tw, th, 2); // GDK_INTERP_BILINEAR = 2
+                            if !scaled.is_null() {
+                                let mut terr: *mut c_void = std::ptr::null_mut();
+                                let _ = save_pb(scaled, cstr(&thumb_path.to_string_lossy()).as_ptr(), png_type.as_ptr(), &mut terr, std::ptr::null::<c_char>());
+                                (g.g_object_unref)(scaled);
+                            }
+                        }
+                    }
+                    let byte_size = std::fs::metadata(&full_path).map(|m| m.len() as i64).unwrap_or(0);
+                    let _ = a.store.add_image(&file_name, &thumb_name, w, h, &digest, byte_size, a.config.max_items);
+                }
+            }
+            (g.g_object_unref)(pixbuf);
+        }
+    }
 }
 
 extern "C" fn on_clipboard_owner_change(_cb: *mut c_void, _ev: *mut c_void, _d: *mut c_void) {
     unsafe {
-        if !app().config.paused {
-            (gtk().g_timeout_add)(40, idle_capture_clipboard, std::ptr::null_mut());
+        let a = app();
+        if !a.config.paused {
+            if a.capture_timer_id != 0 {
+                (gtk().g_source_remove)(a.capture_timer_id);
+            }
+            a.capture_timer_id = (gtk().g_timeout_add)(40, idle_capture_clipboard, std::ptr::null_mut());
         }
     }
 }
@@ -366,16 +449,45 @@ unsafe fn refresh_list() {
         let content_box = (g.gtk_box_new)(GTK_ORIENTATION_VERTICAL, 4);
         (g.gtk_widget_set_hexpand)(content_box, 1);
 
-        let lbl = (g.gtk_label_new)(cstr(&item.preview).as_ptr());
-        (g.gtk_label_set_xalign)(lbl, 0.0);
-        (g.gtk_label_set_yalign)(lbl, 0.0);
-        (g.gtk_label_set_line_wrap)(lbl, 1);
-        (g.gtk_label_set_line_wrap_mode)(lbl, PANGO_WRAP_WORD_CHAR);
-        (g.gtk_label_set_lines)(lbl, 3);
-        (g.gtk_label_set_max_width_chars)(lbl, 38);
-        (g.gtk_label_set_ellipsize)(lbl, PANGO_ELLIPSIZE_END);
-        add_class(lbl, "clipit-text");
-        (g.gtk_box_pack_start)(content_box, lbl, 0, 0, 0);
+        if item.kind == "image" {
+            let mut rendered_thumb = false;
+            if let (Some(tname), Some(load_pb), Some(img_new)) = (
+                item.thumb_name.as_deref(),
+                g.gdk_pixbuf_new_from_file,
+                g.gtk_image_new_from_pixbuf,
+            ) {
+                let tpath = a.store.images_dir().join(tname);
+                if tpath.exists() {
+                    let mut err: *mut c_void = std::ptr::null_mut();
+                    let pb = load_pb(cstr(&tpath.to_string_lossy()).as_ptr(), &mut err);
+                    if !pb.is_null() {
+                        let img = img_new(pb);
+                        (g.gtk_widget_set_halign)(img, GTK_ALIGN_START);
+                        add_class(img, "clipit-thumb");
+                        (g.gtk_box_pack_start)(content_box, img, 0, 0, 0);
+                        (g.g_object_unref)(pb);
+                        rendered_thumb = true;
+                    }
+                }
+            }
+            if !rendered_thumb {
+                let lbl = (g.gtk_label_new)(cstr(&item.preview).as_ptr());
+                (g.gtk_label_set_xalign)(lbl, 0.0);
+                add_class(lbl, "clipit-text");
+                (g.gtk_box_pack_start)(content_box, lbl, 0, 0, 0);
+            }
+        } else {
+            let lbl = (g.gtk_label_new)(cstr(&item.preview).as_ptr());
+            (g.gtk_label_set_xalign)(lbl, 0.0);
+            (g.gtk_label_set_yalign)(lbl, 0.0);
+            (g.gtk_label_set_line_wrap)(lbl, 1);
+            (g.gtk_label_set_line_wrap_mode)(lbl, PANGO_WRAP_WORD_CHAR);
+            (g.gtk_label_set_lines)(lbl, 3);
+            (g.gtk_label_set_max_width_chars)(lbl, 38);
+            (g.gtk_label_set_ellipsize)(lbl, PANGO_ELLIPSIZE_END);
+            add_class(lbl, "clipit-text");
+            (g.gtk_box_pack_start)(content_box, lbl, 0, 0, 0);
+        }
 
         let meta_row = (g.gtk_box_new)(GTK_ORIENTATION_HORIZONTAL, 6);
         if item.pinned {
@@ -383,7 +495,11 @@ unsafe fn refresh_list() {
             add_class(pb, "clipit-pin-badge");
             (g.gtk_box_pack_start)(meta_row, pb, 0, 0, 0);
         }
-        let meta_text = format!("{} · {} chars", format_time_ago(item.created_at), item.content.chars().count());
+        let meta_text = if item.kind == "image" {
+            format!("{} · Image {}×{}", format_time_ago(item.created_at), item.width, item.height)
+        } else {
+            format!("{} · {} chars", format_time_ago(item.created_at), item.content.chars().count())
+        };
         let meta = (g.gtk_label_new)(cstr(&meta_text).as_ptr());
         (g.gtk_label_set_xalign)(meta, 0.0);
         add_class(meta, "clipit-meta");
@@ -394,11 +510,15 @@ unsafe fn refresh_list() {
         let actions = (g.gtk_box_new)(GTK_ORIENTATION_VERTICAL, 2);
         (g.gtk_widget_set_valign)(actions, GTK_ALIGN_START);
 
-        let pin_btn = (g.gtk_button_new_with_label)(cstr(if item.pinned { "📌" } else { "📍" }).as_ptr());
-        (g.gtk_widget_set_tooltip_text)(pin_btn, cstr(if item.pinned { "Unpin item" } else { "Pin item" }).as_ptr());
+        let pin_btn = (g.gtk_button_new_with_label)(cstr(if item.pinned { "●" } else { "○" }).as_ptr());
+        (g.gtk_widget_set_tooltip_text)(pin_btn, cstr(if item.pinned { "Unpin item (Pinned)" } else { "Pin item (Unpinned)" }).as_ptr());
         (g.gtk_widget_set_can_focus)(pin_btn, 0);
         add_class(pin_btn, "clipit-action-btn");
-        if item.pinned { add_class(pin_btn, "active-pin"); }
+        if item.pinned {
+            add_class(pin_btn, "active-pin");
+        } else {
+            add_class(pin_btn, "unpinned-pin");
+        }
         connect_signal(pin_btn, "clicked", on_pin_clicked as *const c_void, item.id as *mut c_void);
         connect_signal(pin_btn, "button-release-event", on_stop_propagation as *const c_void, std::ptr::null_mut());
         (g.gtk_box_pack_start)(actions, pin_btn, 0, 0, 0);
@@ -439,8 +559,21 @@ unsafe fn activate_item(item: &HistoryItem, paste: bool) {
     (g.gtk_widget_hide)(a.popup);
 
     a.last_written_digest = Some(item.digest.clone());
-    (g.gtk_clipboard_set_text)(a.clipboard, item.content.as_ptr() as *const c_char, item.content.len() as c_int);
-    (g.gtk_clipboard_store)(a.clipboard);
+    if item.kind == "image" {
+        if let (Some(load_pb), Some(set_img)) = (g.gdk_pixbuf_new_from_file, g.gtk_clipboard_set_image) {
+            let full_path = a.store.images_dir().join(&item.content);
+            let mut err: *mut c_void = std::ptr::null_mut();
+            let pb = load_pb(cstr(&full_path.to_string_lossy()).as_ptr(), &mut err);
+            if !pb.is_null() {
+                set_img(a.clipboard, pb);
+                (g.gtk_clipboard_store)(a.clipboard);
+                (g.g_object_unref)(pb);
+            }
+        }
+    } else {
+        (g.gtk_clipboard_set_text)(a.clipboard, item.content.as_ptr() as *const c_char, item.content.len() as c_int);
+        (g.gtk_clipboard_store)(a.clipboard);
+    }
 
     if paste && a.config.auto_paste {
         let target = a.last_active_window;
@@ -462,7 +595,6 @@ unsafe fn show_popup() {
     if (g.gtk_widget_get_visible)(a.popup) == 0 {
         a.last_active_window = a.x11.get_active_window();
     }
-    apply_theme();
     set_search_visible(false);
     refresh_list();
     position_near_cursor();
@@ -502,8 +634,19 @@ extern "C" fn on_delete_event(_w: *mut c_void, _ev: *mut c_void, _d: *mut c_void
     unsafe { (gtk().gtk_widget_hide)(app().popup) };
     1
 }
-extern "C" fn on_pin_clicked(_b: *mut c_void, data: *mut c_void) {
-    unsafe { app().store.toggle_pin(data as i64); refresh_list(); }
+extern "C" fn on_pin_clicked(btn: *mut c_void, data: *mut c_void) {
+    unsafe {
+        let id = data as i64;
+        let pinned = app().store.toggle_pin(id);
+        if pinned {
+            remove_class(btn, "unpinned-pin");
+            add_class(btn, "active-pin");
+        } else {
+            remove_class(btn, "active-pin");
+            add_class(btn, "unpinned-pin");
+        }
+        refresh_list();
+    }
 }
 extern "C" fn on_del_clicked(_b: *mut c_void, data: *mut c_void) {
     unsafe { app().store.delete_item(data as i64); refresh_list(); }
@@ -932,6 +1075,7 @@ fn main() {
             bound_hotkey: None,
             displayed_items: Vec::new(),
             row_widgets: Vec::new(),
+            capture_timer_id: 0,
         }));
 
         apply_theme();

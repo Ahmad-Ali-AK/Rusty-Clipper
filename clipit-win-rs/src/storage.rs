@@ -3,7 +3,7 @@
 
 use std::ffi::{c_void, CStr, CString};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ffi::{sqlite, SQLITE_DONE, SQLITE_OK, SQLITE_ROW, SQLITE_TRANSIENT};
@@ -11,11 +11,15 @@ use crate::ffi::{sqlite, SQLITE_DONE, SQLITE_OK, SQLITE_ROW, SQLITE_TRANSIENT};
 #[derive(Clone, Debug)]
 pub struct HistoryItem {
     pub id: i64,
+    pub kind: String,
     pub content: String,
     pub preview: String,
     pub digest: String,
     pub pinned: bool,
     pub created_at: f64,
+    pub width: i32,
+    pub height: i32,
+    pub thumb_name: Option<String>,
 }
 
 pub fn now_secs() -> f64 {
@@ -140,8 +144,26 @@ pub fn text_digest(text: &str) -> String {
     sha256_hex(&buf)
 }
 
+pub fn image_digest(pixels: &[u8], width: i32, height: i32) -> String {
+    let mut buf = Vec::with_capacity(14 + pixels.len().min(65536));
+    buf.extend_from_slice(b"img:");
+    buf.extend_from_slice(&width.to_be_bytes());
+    buf.extend_from_slice(&height.to_be_bytes());
+    if pixels.len() <= 65536 {
+        buf.extend_from_slice(pixels);
+    } else {
+        // Fast sampling for large screenshots to avoid hashing megabytes on main thread
+        let step = pixels.len() / 65536;
+        for &b in pixels.iter().step_by(step.max(1)).take(65536) {
+            buf.push(b);
+        }
+    }
+    sha256_hex(&buf)
+}
+
 pub struct HistoryStore {
     db: *mut c_void,
+    images_dir: PathBuf,
 }
 
 unsafe fn col_string(stmt: *mut c_void, idx: i32) -> String {
@@ -155,6 +177,8 @@ unsafe fn col_string(stmt: *mut c_void, idx: i32) -> String {
 impl HistoryStore {
     pub fn open(data_dir: &Path) -> Self {
         let _ = fs::create_dir_all(data_dir);
+        let images_dir = data_dir.join("images");
+        let _ = fs::create_dir_all(&images_dir);
         let db_path = data_dir.join("history.db");
         let cpath = CString::new(db_path.to_string_lossy().as_bytes()).unwrap();
         let mut db: *mut c_void = std::ptr::null_mut();
@@ -162,7 +186,7 @@ impl HistoryStore {
             let rc = (sqlite().open)(cpath.as_ptr(), &mut db);
             assert!(rc == SQLITE_OK && !db.is_null(), "Failed to open SQLite DB");
         }
-        let store = Self { db };
+        let store = Self { db, images_dir };
         store.exec("PRAGMA journal_mode=WAL;");
         store.exec("PRAGMA synchronous=NORMAL;");
         store.exec("PRAGMA cache_size=-512;");
@@ -260,6 +284,72 @@ impl HistoryStore {
         item_id
     }
 
+    pub fn images_dir(&self) -> &Path {
+        &self.images_dir
+    }
+
+    pub fn add_image(
+        &self,
+        file_name: &str,
+        thumb_name: &str,
+        width: i32,
+        height: i32,
+        digest: &str,
+        byte_size: i64,
+        max_items: usize,
+    ) -> Option<i64> {
+        let preview = format!("Screenshot ({width}×{height})");
+        let now = now_secs();
+        let mut item_id: Option<i64> = None;
+
+        unsafe {
+            let sel = self.prepare("SELECT id FROM items WHERE digest = ?");
+            (sqlite().bind_text)(sel, 1, digest.as_ptr() as *const _, digest.len() as i32, SQLITE_TRANSIENT);
+            if (sqlite().step)(sel) == SQLITE_ROW {
+                item_id = Some((sqlite().column_int64)(sel, 0));
+            }
+            (sqlite().finalize)(sel);
+
+            if let Some(id) = item_id {
+                let upd = self.prepare("UPDATE items SET created_at = ?, preview = ? WHERE id = ?");
+                (sqlite().bind_double)(upd, 1, now);
+                (sqlite().bind_text)(upd, 2, preview.as_ptr() as *const _, preview.len() as i32, SQLITE_TRANSIENT);
+                (sqlite().bind_int64)(upd, 3, id);
+                (sqlite().step)(upd);
+                (sqlite().finalize)(upd);
+            } else {
+                let ins = self.prepare(
+                    "INSERT INTO items (kind, content, preview, digest, pinned, created_at, byte_size, width, height, thumb_name) VALUES ('image', ?, ?, ?, 0, ?, ?, ?, ?, ?)",
+                );
+                (sqlite().bind_text)(ins, 1, file_name.as_ptr() as *const _, file_name.len() as i32, SQLITE_TRANSIENT);
+                (sqlite().bind_text)(ins, 2, preview.as_ptr() as *const _, preview.len() as i32, SQLITE_TRANSIENT);
+                (sqlite().bind_text)(ins, 3, digest.as_ptr() as *const _, digest.len() as i32, SQLITE_TRANSIENT);
+                (sqlite().bind_double)(ins, 4, now);
+                (sqlite().bind_int64)(ins, 5, byte_size);
+                (sqlite().bind_int64)(ins, 6, width as i64);
+                (sqlite().bind_int64)(ins, 7, height as i64);
+                (sqlite().bind_text)(ins, 8, thumb_name.as_ptr() as *const _, thumb_name.len() as i32, SQLITE_TRANSIENT);
+                if (sqlite().step)(ins) == SQLITE_DONE {
+                    item_id = Some((sqlite().last_insert_rowid)(self.db));
+                }
+                (sqlite().finalize)(ins);
+            }
+        }
+        self.trim(max_items);
+        item_id
+    }
+
+    fn remove_image_files(&self, file_name: &str, thumb_name: Option<&str>) {
+        if !file_name.is_empty() {
+            let _ = fs::remove_file(self.images_dir.join(file_name));
+        }
+        if let Some(t) = thumb_name {
+            if !t.is_empty() {
+                let _ = fs::remove_file(self.images_dir.join(t));
+            }
+        }
+    }
+
     pub fn list_items(&self, query: &str, pinned_on_top: bool, limit: usize) -> Vec<HistoryItem> {
         let order = if pinned_on_top { "pinned DESC, created_at DESC" } else { "created_at DESC" };
         let q = query.trim();
@@ -267,7 +357,7 @@ impl HistoryStore {
         unsafe {
             let stmt = if q.is_empty() {
                 let sql = format!(
-                    "SELECT id, content, preview, digest, pinned, created_at FROM items WHERE kind = 'text' ORDER BY {order} LIMIT ?"
+                    "SELECT id, kind, content, preview, digest, pinned, created_at, width, height, thumb_name FROM items ORDER BY {order} LIMIT ?"
                 );
                 let s = self.prepare(&sql);
                 (sqlite().bind_int64)(s, 1, limit as i64);
@@ -279,7 +369,7 @@ impl HistoryStore {
                     .replace('_', "\\_");
                 let like = format!("%{escaped}%");
                 let sql = format!(
-                    "SELECT id, content, preview, digest, pinned, created_at FROM items WHERE kind = 'text' AND (content LIKE ? ESCAPE '\\' COLLATE NOCASE OR preview LIKE ? ESCAPE '\\' COLLATE NOCASE) ORDER BY {order} LIMIT ?"
+                    "SELECT id, kind, content, preview, digest, pinned, created_at, width, height, thumb_name FROM items WHERE (content LIKE ? ESCAPE '\\' COLLATE NOCASE OR preview LIKE ? ESCAPE '\\' COLLATE NOCASE) ORDER BY {order} LIMIT ?"
                 );
                 let s = self.prepare(&sql);
                 (sqlite().bind_text)(s, 1, like.as_ptr() as *const _, like.len() as i32, SQLITE_TRANSIENT);
@@ -288,13 +378,18 @@ impl HistoryStore {
                 s
             };
             while (sqlite().step)(stmt) == SQLITE_ROW {
+                let tname = col_string(stmt, 9);
                 out.push(HistoryItem {
                     id: (sqlite().column_int64)(stmt, 0),
-                    content: col_string(stmt, 1),
-                    preview: col_string(stmt, 2),
-                    digest: col_string(stmt, 3),
-                    pinned: (sqlite().column_int64)(stmt, 4) != 0,
-                    created_at: (sqlite().column_double)(stmt, 5),
+                    kind: col_string(stmt, 1),
+                    content: col_string(stmt, 2),
+                    preview: col_string(stmt, 3),
+                    digest: col_string(stmt, 4),
+                    pinned: (sqlite().column_int64)(stmt, 5) != 0,
+                    created_at: (sqlite().column_double)(stmt, 6),
+                    width: (sqlite().column_int64)(stmt, 7) as i32,
+                    height: (sqlite().column_int64)(stmt, 8) as i32,
+                    thumb_name: if tname.is_empty() { None } else { Some(tname) },
                 });
             }
             (sqlite().finalize)(stmt);
@@ -322,26 +417,60 @@ impl HistoryStore {
     }
 
     pub fn delete_item(&self, item_id: i64) {
+        let mut img_files: Option<(String, String)> = None;
         unsafe {
+            let sel = self.prepare("SELECT kind, content, thumb_name FROM items WHERE id = ?");
+            (sqlite().bind_int64)(sel, 1, item_id);
+            if (sqlite().step)(sel) == SQLITE_ROW && col_string(sel, 0) == "image" {
+                img_files = Some((col_string(sel, 1), col_string(sel, 2)));
+            }
+            (sqlite().finalize)(sel);
+
             let del = self.prepare("DELETE FROM items WHERE id = ?");
             (sqlite().bind_int64)(del, 1, item_id);
             (sqlite().step)(del);
             (sqlite().finalize)(del);
         }
+        if let Some((f, t)) = img_files {
+            self.remove_image_files(&f, Some(&t));
+        }
     }
 
     pub fn clear_unpinned(&self) -> i32 {
+        let mut to_remove = Vec::new();
         unsafe {
+            let sel = self.prepare("SELECT content, thumb_name FROM items WHERE pinned = 0 AND kind = 'image'");
+            while (sqlite().step)(sel) == SQLITE_ROW {
+                to_remove.push((col_string(sel, 0), col_string(sel, 1)));
+            }
+            (sqlite().finalize)(sel);
+
             let del = self.prepare("DELETE FROM items WHERE pinned = 0");
             (sqlite().step)(del);
             (sqlite().finalize)(del);
-            (sqlite().changes)(self.db)
+            let changed = (sqlite().changes)(self.db);
+            for (f, t) in to_remove {
+                self.remove_image_files(&f, Some(&t));
+            }
+            changed
         }
     }
 
     pub fn trim(&self, max_items: usize) {
         let keep = max_items.max(5) as i64;
+        let mut to_remove = Vec::new();
         unsafe {
+            let sel = self.prepare(
+                "SELECT content, thumb_name FROM items WHERE kind = 'image' AND id IN (
+                    SELECT id FROM items WHERE pinned = 0 ORDER BY created_at DESC LIMIT -1 OFFSET ?
+                )",
+            );
+            (sqlite().bind_int64)(sel, 1, keep);
+            while (sqlite().step)(sel) == SQLITE_ROW {
+                to_remove.push((col_string(sel, 0), col_string(sel, 1)));
+            }
+            (sqlite().finalize)(sel);
+
             let del = self.prepare(
                 "DELETE FROM items WHERE id IN (
                     SELECT id FROM items WHERE pinned = 0 ORDER BY created_at DESC LIMIT -1 OFFSET ?
@@ -350,6 +479,9 @@ impl HistoryStore {
             (sqlite().bind_int64)(del, 1, keep);
             (sqlite().step)(del);
             (sqlite().finalize)(del);
+        }
+        for (f, t) in to_remove {
+            self.remove_image_files(&f, Some(&t));
         }
     }
 

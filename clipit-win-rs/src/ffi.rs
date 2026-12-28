@@ -236,8 +236,10 @@ pub fn x11() -> Option<&'static X11Api> {
 
 pub struct GtkApi {
     pub g_free: unsafe extern "C" fn(*mut c_void),
+    pub g_object_unref: unsafe extern "C" fn(*mut c_void),
     pub g_idle_add: unsafe extern "C" fn(extern "C" fn(*mut c_void) -> c_int, *mut c_void) -> c_uint,
     pub g_timeout_add: unsafe extern "C" fn(c_uint, extern "C" fn(*mut c_void) -> c_int, *mut c_void) -> c_uint,
+    pub g_source_remove: unsafe extern "C" fn(c_uint) -> c_int,
     pub g_signal_connect_data: unsafe extern "C" fn(
         *mut c_void, *const c_char, *const c_void, *mut c_void, *const c_void, c_int,
     ) -> c_ulong,
@@ -266,13 +268,26 @@ pub struct GtkApi {
     pub gtk_clipboard_get: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     pub gtk_clipboard_wait_for_text: unsafe extern "C" fn(*mut c_void) -> *mut c_char,
     pub gtk_clipboard_set_text: unsafe extern "C" fn(*mut c_void, *const c_char, c_int),
+    pub gtk_clipboard_wait_for_image: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
+    pub gtk_clipboard_set_image: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
     pub gtk_clipboard_store: unsafe extern "C" fn(*mut c_void),
+
+    pub gtk_image_new_from_pixbuf: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
+
+    pub gdk_pixbuf_get_width: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+    pub gdk_pixbuf_get_height: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+    pub gdk_pixbuf_get_pixels: Option<unsafe extern "C" fn(*mut c_void) -> *const c_uchar>,
+    pub gdk_pixbuf_get_byte_length: Option<unsafe extern "C" fn(*mut c_void) -> usize>,
+    pub gdk_pixbuf_scale_simple: Option<unsafe extern "C" fn(*mut c_void, c_int, c_int, c_int) -> *mut c_void>,
+    pub gdk_pixbuf_new_from_file: Option<unsafe extern "C" fn(*const c_char, *mut *mut c_void) -> *mut c_void>,
+    pub gdk_pixbuf_save: Option<unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char, *mut *mut c_void, ...) -> c_int>,
 
     pub gtk_css_provider_new: unsafe extern "C" fn() -> *mut c_void,
     pub gtk_css_provider_load_from_data: unsafe extern "C" fn(*mut c_void, *const c_char, isize, *mut *mut c_void) -> c_int,
     pub gtk_style_context_add_provider_for_screen: unsafe extern "C" fn(*mut c_void, *mut c_void, u32),
     pub gtk_widget_get_style_context: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     pub gtk_style_context_add_class: unsafe extern "C" fn(*mut c_void, *const c_char),
+    pub gtk_style_context_remove_class: unsafe extern "C" fn(*mut c_void, *const c_char),
 
     pub gtk_window_new: unsafe extern "C" fn(c_int) -> *mut c_void,
     pub gtk_window_set_title: unsafe extern "C" fn(*mut c_void, *const c_char),
@@ -415,6 +430,7 @@ pub fn gtk() -> &'static GtkApi {
         let hg = load_lib(&["libglib-2.0.so.0", "libglib-2.0.so"]);
         let ho = load_lib(&["libgobject-2.0.so.0", "libgobject-2.0.so"]);
         let hd = load_lib(&["libgdk-3.so.0", "libgdk-3.so"]);
+        let hpb = load_lib(&["libgdk_pixbuf-2.0.so.0", "libgdk_pixbuf-2.0.so"]);
         let hk = load_lib(&["libgtk-3.so.0", "libgtk-3.so"]);
         let hkb = load_lib(&["libkeybinder-3.0.so.0", "libkeybinder-3.0.so"]);
         let hxa = load_lib(&["libxapp.so.1", "libxapp.so"]);
@@ -422,8 +438,10 @@ pub fn gtk() -> &'static GtkApi {
 
         GtkApi {
             g_free: load_sym(hg, "g_free"),
+            g_object_unref: load_sym(ho, "g_object_unref"),
             g_idle_add: load_sym(hg, "g_idle_add"),
             g_timeout_add: load_sym(hg, "g_timeout_add"),
+            g_source_remove: load_sym(hg, "g_source_remove"),
             g_signal_connect_data: load_sym(ho, "g_signal_connect_data"),
             g_list_free: load_sym(hg, "g_list_free"),
 
@@ -450,13 +468,26 @@ pub fn gtk() -> &'static GtkApi {
             gtk_clipboard_get: load_sym(hk, "gtk_clipboard_get"),
             gtk_clipboard_wait_for_text: load_sym(hk, "gtk_clipboard_wait_for_text"),
             gtk_clipboard_set_text: load_sym(hk, "gtk_clipboard_set_text"),
+            gtk_clipboard_wait_for_image: try_load_sym(hk, "gtk_clipboard_wait_for_image"),
+            gtk_clipboard_set_image: try_load_sym(hk, "gtk_clipboard_set_image"),
             gtk_clipboard_store: load_sym(hk, "gtk_clipboard_store"),
+
+            gtk_image_new_from_pixbuf: try_load_sym(hk, "gtk_image_new_from_pixbuf"),
+
+            gdk_pixbuf_get_width: try_load_sym(hpb, "gdk_pixbuf_get_width"),
+            gdk_pixbuf_get_height: try_load_sym(hpb, "gdk_pixbuf_get_height"),
+            gdk_pixbuf_get_pixels: try_load_sym(hpb, "gdk_pixbuf_get_pixels"),
+            gdk_pixbuf_get_byte_length: try_load_sym(hpb, "gdk_pixbuf_get_byte_length"),
+            gdk_pixbuf_scale_simple: try_load_sym(hpb, "gdk_pixbuf_scale_simple"),
+            gdk_pixbuf_new_from_file: try_load_sym(hpb, "gdk_pixbuf_new_from_file"),
+            gdk_pixbuf_save: try_load_sym(hpb, "gdk_pixbuf_save"),
 
             gtk_css_provider_new: load_sym(hk, "gtk_css_provider_new"),
             gtk_css_provider_load_from_data: load_sym(hk, "gtk_css_provider_load_from_data"),
             gtk_style_context_add_provider_for_screen: load_sym(hk, "gtk_style_context_add_provider_for_screen"),
             gtk_widget_get_style_context: load_sym(hk, "gtk_widget_get_style_context"),
             gtk_style_context_add_class: load_sym(hk, "gtk_style_context_add_class"),
+            gtk_style_context_remove_class: load_sym(hk, "gtk_style_context_remove_class"),
 
             gtk_window_new: load_sym(hk, "gtk_window_new"),
             gtk_window_set_title: load_sym(hk, "gtk_window_set_title"),
@@ -607,4 +638,10 @@ pub unsafe fn add_class(widget: *mut c_void, class: &str) {
     let ctx = (gtk().gtk_widget_get_style_context)(widget);
     let cc = cstr(class);
     (gtk().gtk_style_context_add_class)(ctx, cc.as_ptr());
+}
+
+pub unsafe fn remove_class(widget: *mut c_void, class: &str) {
+    let ctx = (gtk().gtk_widget_get_style_context)(widget);
+    let cc = cstr(class);
+    (gtk().gtk_style_context_remove_class)(ctx, cc.as_ptr());
 }

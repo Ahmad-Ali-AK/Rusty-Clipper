@@ -4,4 +4,4 @@ version = 4
 
 [[package]]
 name = "clipit-win-rs"
-version = "2.1.0"
+version = "3.4.0"
