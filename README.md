@@ -1,12 +1,13 @@
 # Rusty Clipper
 A fast, lightweight Windows 10 style clipboard manager for Linux with screenshot history, pinned items, and instant search.
 
-**Version:** v3.4.0  
+**Version:** v3.4.5  
 **GitHub:** https://github.com/Ahmad-Ali-AK/Rusty-Clipper
 
 ## Features
 
 - **Exact timestamps** — displays exact local time (e.g. `2:30 PM`, or `Dec 27, 2:30 PM` for older entries) instead of relative times like `3 hours ago`
+- **Time to live (TTL)** — automatically expire unpinned items after a configurable duration (`0` = infinite, `1` minute minimum, up to 1 year)
 - **Win+V (Super+V) global hotkey** — toggle clipboard history from anywhere
 - **Pinned items** — keep frequently used snippets at the top
 - **Instant live search** — quickly filter through clipboard history
@@ -22,31 +23,31 @@ Check the [Releases](https://github.com/Ahmad-Ali-AK/Rusty-Clipper/releases) pag
 ### Debian / Ubuntu / Linux Mint / Pop!_OS (`.deb`)
 
 ```bash
-sudo dpkg -i clipit-win_3.4.0_amd64.deb
+sudo dpkg -i rusty-clipper_3.4.5_amd64.deb
 sudo apt-get install -f
 ```
 
 ### AppImage (`.AppImage`)
 
-Build locally using `clipit-win-rs/build-appimage.sh` (requires `appimagetool`):
+Build locally using `rusty-clipper-rs/build-appimage.sh` (requires `appimagetool`):
 
 ```bash
-./clipit-win-rs/build-appimage.sh
-chmod +x Rusty-Clipper-3.4.0-x86_64.AppImage
-./Rusty-Clipper-3.4.0-x86_64.AppImage
+./rusty-clipper-rs/build-appimage.sh
+chmod +x Rusty-Clipper-3.4.5-x86_64.AppImage
+./Rusty-Clipper-3.4.5-x86_64.AppImage
 ```
 
 ### Arch Linux / Manjaro (`.pkg.tar.zst`)
 
 ```bash
-sudo pacman -U clipit-win-3.4.0-1-x86_64.pkg.tar.zst
+sudo pacman -U rusty-clipper-3.4.5-1-x86_64.pkg.tar.zst
 ```
 
 ### Other Linux Distros (`.tar.xz`)
 
 ```bash
-tar -xJf clipit-win-3.4.0-linux-x86_64.tar.xz
-cd clipit-win-3.4.0-linux-x86_64
+tar -xJf rusty-clipper-3.4.5-linux-x86_64.tar.xz
+cd rusty-clipper-3.4.5-linux-x86_64
 ./install.sh
 ```
 
@@ -57,15 +58,15 @@ cd clipit-win-3.4.0-linux-x86_64
 ## Building from Source
 
 ```bash
-cd clipit-win-rs
+cd rusty-clipper-rs
 cargo build --release
 ```
 
 To package:
 
-- `.deb`: `./clipit-win-rs/build-deb.sh`
-- `.AppImage`: `./clipit-win-rs/build-appimage.sh`
-- All Linux distros (`.deb`, `.pkg.tar.zst`, `.tar.xz`): `./clipit-win-rs/build-all-distros.sh`
+- `.deb`: `./rusty-clipper-rs/build-deb.sh`
+- `.AppImage`: `./rusty-clipper-rs/build-appimage.sh`
+- All Linux distros (`.deb`, `.pkg.tar.zst`, `.tar.xz`): `./rusty-clipper-rs/build-all-distros.sh`
 
 ## Runtime Dependencies (Linux)
 

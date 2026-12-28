@@ -1,0 +1,24 @@
+# Maintainer: Ahmad Ali <https://github.com/Ahmad-Ali-AK/Rusty-Clipper>
+pkgname=rusty-clipper
+pkgver=2.1.0
+pkgrel=1
+pkgdesc="Rusty Clipper - Fast Windows 10 style clipboard manager (Rust) - Made with Love from Pakistan"
+arch=('x86_64')
+url="https://github.com/Ahmad-Ali-AK/Rusty-Clipper"
+license=('MIT')
+depends=('gtk3' 'sqlite' 'libx11' 'libxtst' 'keybinder3' 'xapp')
+makedepends=('cargo')
+source=("git+https://github.com/Ahmad-Ali-AK/Rusty-Clipper.git")
+sha256sums=('SKIP')
+
+build() {
+    cd "$srcdir/Rusty-Clipper/rusty-clipper-rs"
+    RUSTFLAGS="-C link-arg=-Wl,--gc-sections -C link-arg=-Wl,--as-needed -C link-arg=-Wl,-O1" \
+      cargo build --release
+}
+
+package() {
+    cd "$srcdir/Rusty-Clipper"
+    install -Dm755 "rusty-clipper-rs/target/release/rusty-clipper" "$pkgdir/usr/bin/rusty-clipper"
+    install -Dm644 "assets/rusty-clipper.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/rusty-clipper.svg"
+}
