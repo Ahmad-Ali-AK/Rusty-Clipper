@@ -4,7 +4,7 @@ set -euo pipefail
 RS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$RS_DIR/.." && pwd)"
 PKG_NAME="rusty-clipper"
-VERSION="3.5.0"
+VERSION="3.9.3"
 ARCH="$(dpkg --print-architecture)"
 BIN_PATH="$RS_DIR/target/release/rusty-clipper"
 BUILD_ROOT="$(mktemp -d)"
@@ -94,19 +94,36 @@ fi
 
 if [ -n "$TARGET_USER" ] && [ -n "$TARGET_UID" ] && [ -S "/run/user/${TARGET_UID}/bus" ] && command -v gsettings >/dev/null 2>&1; then
     BUS_ADDR="unix:path=/run/user/${TARGET_UID}/bus"
+    # Register <Super>v in Cinnamon if schema exists
+    su - "$TARGET_USER" -c "DBUS_SESSION_BUS_ADDRESS='$BUS_ADDR' sh -s" <<'EOSH' >/dev/null 2>&1 || true
+if gsettings list-schemas 2>/dev/null | grep -qx "org.cinnamon.desktop.keybindings"; then
     BASE="org.cinnamon.desktop.keybindings"
     SLOT="org.cinnamon.desktop.keybindings.custom-keybinding:/org/cinnamon/desktop/keybindings/custom-keybindings/rusty-clipper/"
-    su - "$TARGET_USER" -c "DBUS_SESSION_BUS_ADDRESS='$BUS_ADDR' sh -c '
-        LIST=\$(gsettings get $BASE custom-list 2>/dev/null || echo \"@as []\")
-        case \"\$LIST\" in
-            *rusty-clipper*) ;;
-            *@as*) gsettings set $BASE custom-list \"[\\x27rusty-clipper\\x27]\" ;;
-            *) gsettings set $BASE custom-list \"\$(echo \"\$LIST\" | sed \"s/]/, \\x27rusty-clipper\\x27]/\")\" ;;
-        esac
-        gsettings set $SLOT name \"Rusty Clipper Clipboard History\"
-        gsettings set $SLOT command \"/usr/bin/rusty-clipper --toggle\"
-        gsettings set $SLOT binding \"[\\x27<Super>v\\x27]\"
-    '" >/dev/null 2>&1 || true
+    LIST=$(gsettings get "$BASE" custom-list 2>/dev/null || echo "@as []")
+    case "$LIST" in
+        *rusty-clipper*) ;;
+        *@as*|*"[]"*) gsettings set "$BASE" custom-list "['rusty-clipper']" ;;
+        *) gsettings set "$BASE" custom-list "$(printf '%s' "$LIST" | sed "s/]/, 'rusty-clipper']/")" ;;
+    esac
+    gsettings set "$SLOT" name "Rusty Clipper Clipboard History"
+    gsettings set "$SLOT" command "/usr/bin/rusty-clipper --toggle"
+    gsettings set "$SLOT" binding "['<Super>v']"
+fi
+if gsettings list-schemas 2>/dev/null | grep -qx "org.gnome.settings-daemon.plugins.media-keys"; then
+    BASE="org.gnome.settings-daemon.plugins.media-keys"
+    SLOT_PATH="/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/rusty-clipper/"
+    SLOT="org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:${SLOT_PATH}"
+    LIST=$(gsettings get "$BASE" custom-keybindings 2>/dev/null || echo "@as []")
+    case "$LIST" in
+        *rusty-clipper*) ;;
+        *@as*|*"[]"*) gsettings set "$BASE" custom-keybindings "['${SLOT_PATH}']" ;;
+        *) gsettings set "$BASE" custom-keybindings "$(printf '%s' "$LIST" | sed "s|]|, '${SLOT_PATH}']|")" ;;
+    esac
+    gsettings set "$SLOT" name "Rusty Clipper Clipboard History"
+    gsettings set "$SLOT" command "/usr/bin/rusty-clipper --toggle"
+    gsettings set "$SLOT" binding "<Super>v"
+fi
+EOSH
 fi
 
 if [ -n "$TARGET_USER" ] && [ "$TARGET_USER" != "root" ]; then

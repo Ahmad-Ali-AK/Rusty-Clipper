@@ -7,7 +7,7 @@ use crate::ffi::{
     GTK_JUSTIFY_CENTER, GTK_ORIENTATION_HORIZONTAL, GTK_ORIENTATION_VERTICAL,
     GTK_RESPONSE_CANCEL, GTK_RESPONSE_OK, GTK_WIN_POS_CENTER,
 };
-use crate::hotkey::register_cinnamon_keybinding;
+use crate::hotkey::{register_desktop_keybinding, DesktopEnv};
 use crate::{APP_NAME, AUTHOR, DEDICATION, GITHUB_URL, VERSION};
 
 pub struct DialogWidgets {
@@ -22,7 +22,7 @@ pub struct DialogWidgets {
     pub status_lbl: *mut c_void,
 }
 
-unsafe extern "C" fn on_bind_cinnamon(_btn: *mut c_void, data: *mut c_void) {
+unsafe extern "C" fn on_bind_system(_btn: *mut c_void, data: *mut c_void) {
     let w = &*(data as *const DialogWidgets);
     let raw = (gtk().gtk_entry_get_text)(w.hotkey_entry);
     let binding = if raw.is_null() {
@@ -32,11 +32,11 @@ unsafe extern "C" fn on_bind_cinnamon(_btn: *mut c_void, data: *mut c_void) {
     };
     let binding = if binding.is_empty() { "<Super>v" } else { &binding };
     let exec_cmd = format!("{} --toggle", crate::exec_path());
-    let ok = register_cinnamon_keybinding(binding, &exec_cmd, &format!("{APP_NAME} Clipboard History"));
+    let (ok, de_name) = register_desktop_keybinding(binding, &exec_cmd, &format!("{APP_NAME} Clipboard History"));
     let msg = if ok {
-        format!("Registered {binding} in Cinnamon keybindings.")
+        format!("Registered {binding} in {de_name} keyboard settings.")
     } else {
-        "Could not update Cinnamon keybindings.".to_string()
+        format!("Could not update {de_name} keyboard settings; using X11 hotkey.")
     };
     (gtk().gtk_label_set_text)(w.status_lbl, cstr(&msg).as_ptr());
 }
@@ -141,7 +141,14 @@ pub unsafe fn show_settings_dialog(initial_tab: c_int) -> *mut c_void {
     (g.gtk_grid_attach)(grid, tray_chk, 0, row, 2, 1);
     row += 1;
 
-    let cinn_btn = (g.gtk_button_new_with_label)(cstr("Bind shortcut in Cinnamon Keyboard Settings").as_ptr());
+    let de_name = DesktopEnv::detect().display_name();
+    let cinn_btn = (g.gtk_button_new_with_label)(
+        cstr(&format!("Bind shortcut in {de_name} Settings")).as_ptr(),
+    );
+    (g.gtk_widget_set_tooltip_text)(
+        cinn_btn,
+        cstr("Registers the shortcut in your Linux desktop environment (GNOME, Cinnamon, XFCE, MATE, KDE)").as_ptr(),
+    );
     (g.gtk_grid_attach)(grid, cinn_btn, 0, row, 2, 1);
     row += 1;
 
@@ -167,6 +174,21 @@ pub unsafe fn show_settings_dialog(initial_tab: c_int) -> *mut c_void {
     let desc_lbl = (g.gtk_label_new)(cstr("Fast, lightweight Windows 10 style clipboard\nmanager with history for Linux.").as_ptr());
     (g.gtk_label_set_justify)(desc_lbl, GTK_JUSTIFY_CENTER);
     (g.gtk_box_pack_start)(about_box, desc_lbl, 0, 0, 4);
+
+    let how_lbl = (g.gtk_label_new)(std::ptr::null());
+    (g.gtk_label_set_markup)(
+        how_lbl,
+        cstr(
+            "<b>How it works</b>\n\
+             • Captures copied text and images into local SQLite storage\n\
+             • Press <b>Win+V</b> (Super+V) to open history near your cursor\n\
+             • Click or press <b>Enter</b> to paste, <b>Alt+P</b> / ● to pin, <b>Del</b> / ✕ to delete\n\
+             • Unpinned items auto-expire when a TTL is set in General",
+        )
+        .as_ptr(),
+    );
+    (g.gtk_label_set_xalign)(how_lbl, 0.0);
+    (g.gtk_box_pack_start)(about_box, how_lbl, 0, 0, 4);
 
     let author_lbl = (g.gtk_label_new)(std::ptr::null());
     (g.gtk_label_set_markup)(author_lbl, cstr(&format!("Created by <b>{AUTHOR}</b>")).as_ptr());
@@ -199,7 +221,7 @@ pub unsafe fn show_settings_dialog(initial_tab: c_int) -> *mut c_void {
         status_lbl,
     }));
 
-    connect_signal(cinn_btn, "clicked", on_bind_cinnamon as *const c_void, widgets as *mut c_void);
+    connect_signal(cinn_btn, "clicked", on_bind_system as *const c_void, widgets as *mut c_void);
     connect_signal(dialog, "response", on_dialog_response as *const c_void, widgets as *mut c_void);
 
     (g.gtk_widget_show_all)(dialog);

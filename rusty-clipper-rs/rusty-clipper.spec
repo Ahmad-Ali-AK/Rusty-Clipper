@@ -1,5 +1,5 @@
 Name:           rusty-clipper
-Version:        3.5.0
+Version:        3.9.3
 Release:        1%{?dist}
 Summary:        Rusty Clipper - Fast Windows 10 style clipboard manager (Rust)
 

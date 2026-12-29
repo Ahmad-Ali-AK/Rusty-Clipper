@@ -26,13 +26,13 @@ use ffi::{
     GTK_SELECTION_SINGLE, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION, GTK_WINDOW_TOPLEVEL,
     PANGO_ELLIPSIZE_END, PANGO_WRAP_WORD_CHAR,
 };
-use hotkey::ensure_cinnamon_keybinding;
+use hotkey::{ensure_desktop_keybinding, register_desktop_keybinding};
 use settings::{show_settings_dialog, DialogWidgets};
 use storage::{format_time_ago, image_digest, text_digest, HistoryItem, HistoryStore};
 use x11::X11Helper;
 
 pub const APP_NAME: &str = "Rusty Clipper";
-pub const VERSION: &str = "3.5.0";
+pub const VERSION: &str = "3.9.3";
 pub const AUTHOR: &str = "Ahmad Ali";
 pub const GITHUB_URL: &str = "https://github.com/Ahmad-Ali-AK/Rusty-Clipper";
 pub const DEDICATION: &str = "Made with Love from Pakistan 🇵🇰";
@@ -75,6 +75,11 @@ pub fn app_config() -> &'static Config { unsafe { &app().config } }
 pub fn clear_settings_dialog() { unsafe { app().settings_dialog = std::ptr::null_mut(); } }
 
 pub fn exec_path() -> String {
+    if let Ok(appimg) = std::env::var("APPIMAGE") {
+        if !appimg.is_empty() && PathBuf::from(&appimg).exists() {
+            return appimg;
+        }
+    }
     if PathBuf::from("/usr/bin/rusty-clipper").exists() {
         "/usr/bin/rusty-clipper".to_string()
     } else {
@@ -208,6 +213,8 @@ pub unsafe fn apply_settings_from_dialog(w: &DialogWidgets) {
     a.config.save();
 
     bind_hotkey(&a.config.hotkey);
+    let exec_cmd = format!("{} --toggle", exec_path());
+    let _ = register_desktop_keybinding(&a.config.hotkey, &exec_cmd, &format!("{APP_NAME} Clipboard History"));
     a.store.prune_expired(a.config.ttl_minutes);
     a.store.trim(a.config.max_items);
     apply_theme();
@@ -1125,7 +1132,7 @@ fn main() {
         apply_theme();
         sync_tray();
         bind_hotkey(&hk);
-        ensure_cinnamon_keybinding(&hk, &exec_path(), &format!("{APP_NAME} Clipboard History"));
+        ensure_desktop_keybinding(&hk, &exec_path(), &format!("{APP_NAME} Clipboard History"));
 
         connect_signal(popup, "key-press-event", on_key_press as *const c_void, std::ptr::null_mut());
         connect_signal(popup, "focus-out-event", on_focus_out as *const c_void, std::ptr::null_mut());

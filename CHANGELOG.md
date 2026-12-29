@@ -2,6 +2,19 @@
 
 All notable changes to Rusty Clipper will be documented in this file.
 
+## [3.9.3] - 2026-12-29
+
+### Added
+- **Cross-desktop `Win+V` (`<Super>v`) shortcut registration**: Automatically detects and registers the open-history shortcut in **Cinnamon**, **GNOME / Ubuntu / Pop!_OS / Budgie / Unity** (including freeing `<Super>v` from GNOME Shell's `toggle-message-tray` if bound), **MATE**, **XFCE**, and **KDE Plasma**, in addition to `keybinder-3.0` on X11.
+- **Settings integration**: Replaced the Cinnamon-only button in `Settings → General` with a desktop-aware **Bind shortcut in \<DE\> Settings** button, and saving Settings now updates both `keybinder` and the native desktop shortcut.
+- **About tab**: Added a **How it works** overview alongside the GitHub repository link.
+
+### Fixed
+- **AppImage shortcut path**: `exec_path()` now resolves the `APPIMAGE` environment variable so registered shortcuts launch the `.AppImage` file rather than a temporary `/tmp/.mount_*` path.
+
+### Changed
+- Bumped version from `3.5.0` to `3.9.3` across Cargo, app metadata, packaging scripts, `PKGBUILD`, `rusty-clipper.spec`, and `README.md`.
+
 ## [3.5.0] - 2026-12-29
 
 ### Fixed

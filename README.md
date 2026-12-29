@@ -1,7 +1,7 @@
 # Rusty Clipper
 A fast, lightweight Windows 10 style clipboard manager for Linux with screenshot history, pinned items, and instant search.
 
-**Version:** v3.5.0  
+**Version:** v3.9.3  
 **GitHub:** https://github.com/Ahmad-Ali-AK/Rusty-Clipper
 
 ## Features
@@ -23,7 +23,7 @@ Check the [Releases](https://github.com/Ahmad-Ali-AK/Rusty-Clipper/releases) pag
 ### Debian / Ubuntu / Linux Mint / Pop!_OS (`.deb`)
 
 ```bash
-sudo dpkg -i rusty-clipper_3.5.0_amd64.deb
+sudo dpkg -i rusty-clipper_3.9.3_amd64.deb
 sudo apt-get install -f
 ```
 
@@ -33,21 +33,21 @@ Build locally using `rusty-clipper-rs/build-appimage.sh` (requires `appimagetool
 
 ```bash
 ./rusty-clipper-rs/build-appimage.sh
-chmod +x Rusty-Clipper-3.5.0-x86_64.AppImage
-./Rusty-Clipper-3.5.0-x86_64.AppImage
+chmod +x Rusty-Clipper-3.9.3-x86_64.AppImage
+./Rusty-Clipper-3.9.3-x86_64.AppImage
 ```
 
 ### Arch Linux / Manjaro (`.pkg.tar.zst`)
 
 ```bash
-sudo pacman -U rusty-clipper-3.5.0-1-x86_64.pkg.tar.zst
+sudo pacman -U rusty-clipper-3.9.3-1-x86_64.pkg.tar.zst
 ```
 
 ### Other Linux Distros (`.tar.xz`)
 
 ```bash
-tar -xJf rusty-clipper-3.5.0-linux-x86_64.tar.xz
-cd rusty-clipper-3.5.0-linux-x86_64
+tar -xJf rusty-clipper-3.9.3-linux-x86_64.tar.xz
+cd rusty-clipper-3.9.3-linux-x86_64
 ./install.sh
 ```
 
