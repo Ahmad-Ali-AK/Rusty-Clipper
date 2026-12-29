@@ -1,6 +1,6 @@
 # Maintainer: Ahmad Ali <https://github.com/Ahmad-Ali-AK/Rusty-Clipper>
 pkgname=rusty-clipper
-pkgver=2.1.0
+pkgver=3.5.0
 pkgrel=1
 pkgdesc="Rusty Clipper - Fast Windows 10 style clipboard manager (Rust) - Made with Love from Pakistan"
 arch=('x86_64')

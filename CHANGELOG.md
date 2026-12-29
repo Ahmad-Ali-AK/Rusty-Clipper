@@ -2,6 +2,15 @@
 
 All notable changes to Rusty Clipper will be documented in this file.
 
+## [3.5.0] - 2026-12-29
+
+### Fixed
+- **Pin / Unpin button**: Fixed clicking the pin/unpin button (`●` / `○`) on clipboard items not working because `button-release-event` propagation blocking prevented GTK3 from emitting the button's `clicked` signal.
+- **Delete button**: Fixed clicking the delete button (`✕`) on clipboard items not working for the same reason, while still preventing row activation/pasting when clicking action buttons.
+
+### Changed
+- Bumped version from `3.4.5` to `3.5.0` across Cargo, app metadata, packaging scripts (`build-deb.sh`, `build-appimage.sh`, `build-all-distros.sh`), `PKGBUILD`, `rusty-clipper.spec`, and `README.md`.
+
 ## [3.4.5] - 2026-12-28
 
 ### Added

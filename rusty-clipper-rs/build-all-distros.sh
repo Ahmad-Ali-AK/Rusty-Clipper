@@ -4,7 +4,7 @@ set -euo pipefail
 RS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$RS_DIR/.." && pwd)"
 PKG_NAME="rusty-clipper"
-VERSION="2.1.0"
+VERSION="3.5.0"
 BIN_PATH="$RS_DIR/target/release/rusty-clipper"
 
 # 1. Build .deb (Debian / Ubuntu / Linux Mint / Pop!_OS)

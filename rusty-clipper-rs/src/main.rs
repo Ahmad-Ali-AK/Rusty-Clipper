@@ -32,7 +32,7 @@ use storage::{format_time_ago, image_digest, text_digest, HistoryItem, HistorySt
 use x11::X11Helper;
 
 pub const APP_NAME: &str = "Rusty Clipper";
-pub const VERSION: &str = "3.4.5";
+pub const VERSION: &str = "3.5.0";
 pub const AUTHOR: &str = "Ahmad Ali";
 pub const GITHUB_URL: &str = "https://github.com/Ahmad-Ali-AK/Rusty-Clipper";
 pub const DEDICATION: &str = "Made with Love from Pakistan 🇵🇰";
@@ -59,6 +59,7 @@ struct AppState {
     settings_dialog: *mut c_void,
     search_visible: bool,
     suppress_focus_out: bool,
+    suppress_list_release: bool,
     last_written_digest: Option<String>,
     last_active_window: c_ulong,
     bound_hotkey: Option<String>,
@@ -534,7 +535,8 @@ unsafe fn refresh_list() {
             add_class(pin_btn, "unpinned-pin");
         }
         connect_signal(pin_btn, "clicked", on_pin_clicked as *const c_void, item.id as *mut c_void);
-        connect_signal(pin_btn, "button-release-event", on_stop_propagation as *const c_void, std::ptr::null_mut());
+        connect_signal(pin_btn, "button-press-event", on_action_btn_press as *const c_void, std::ptr::null_mut());
+        connect_signal(pin_btn, "button-release-event", on_pin_btn_release as *const c_void, item.id as *mut c_void);
         (g.gtk_box_pack_start)(actions, pin_btn, 0, 0, 0);
 
         let del_btn = (g.gtk_button_new_with_label)(cstr("✕").as_ptr());
@@ -543,7 +545,8 @@ unsafe fn refresh_list() {
         add_class(del_btn, "rusty-clipper-action-btn");
         add_class(del_btn, "danger");
         connect_signal(del_btn, "clicked", on_del_clicked as *const c_void, item.id as *mut c_void);
-        connect_signal(del_btn, "button-release-event", on_stop_propagation as *const c_void, std::ptr::null_mut());
+        connect_signal(del_btn, "button-press-event", on_action_btn_press as *const c_void, std::ptr::null_mut());
+        connect_signal(del_btn, "button-release-event", on_del_btn_release as *const c_void, item.id as *mut c_void);
         (g.gtk_box_pack_start)(actions, del_btn, 0, 0, 0);
 
         (g.gtk_box_pack_end)(outer, actions, 0, 0, 0);
@@ -609,6 +612,7 @@ unsafe fn show_popup() {
     if (g.gtk_widget_get_visible)(a.popup) == 0 {
         a.last_active_window = a.x11.get_active_window();
     }
+    a.suppress_list_release = false;
     set_search_visible(false);
     refresh_list();
     position_near_cursor();
@@ -643,7 +647,28 @@ unsafe fn toggle_popup() {
     }
 }
 
-extern "C" fn on_stop_propagation(_w: *mut c_void, _ev: *mut c_void, _d: *mut c_void) -> c_int { 1 }
+extern "C" fn on_action_btn_press(_w: *mut c_void, _ev: *mut c_void, _d: *mut c_void) -> c_int {
+    unsafe { app().suppress_list_release = true; }
+    1
+}
+extern "C" fn on_pin_btn_release(_w: *mut c_void, ev: *mut GdkEventButton, data: *mut c_void) -> c_int {
+    unsafe {
+        if (*ev).button != 1 { return 0; }
+        app().suppress_list_release = false;
+        app().store.toggle_pin(data as i64);
+        refresh_list();
+    }
+    1
+}
+extern "C" fn on_del_btn_release(_w: *mut c_void, ev: *mut GdkEventButton, data: *mut c_void) -> c_int {
+    unsafe {
+        if (*ev).button != 1 { return 0; }
+        app().suppress_list_release = false;
+        app().store.delete_item(data as i64);
+        refresh_list();
+    }
+    1
+}
 extern "C" fn on_delete_event(_w: *mut c_void, _ev: *mut c_void, _d: *mut c_void) -> c_int {
     unsafe { (gtk().gtk_widget_hide)(app().popup) };
     1
@@ -700,8 +725,12 @@ extern "C" fn on_search_activate(_e: *mut c_void, _d: *mut c_void) {
 }
 extern "C" fn on_list_button_release(_w: *mut c_void, ev: *mut GdkEventButton, _d: *mut c_void) -> c_int {
     unsafe {
-        if (*ev).button != 1 { return 0; }
         let a = app();
+        if a.suppress_list_release {
+            a.suppress_list_release = false;
+            return 0;
+        }
+        if (*ev).button != 1 { return 0; }
         let row = (gtk().gtk_list_box_get_row_at_y)(a.listbox, (*ev).y as c_int);
         if row.is_null() { return 0; }
         let ctrl = ((*ev).state & GDK_CONTROL_MASK) != 0;
@@ -1084,6 +1113,7 @@ fn main() {
             settings_dialog: std::ptr::null_mut(),
             search_visible: false,
             suppress_focus_out: false,
+            suppress_list_release: false,
             last_written_digest: None,
             last_active_window: 0,
             bound_hotkey: None,

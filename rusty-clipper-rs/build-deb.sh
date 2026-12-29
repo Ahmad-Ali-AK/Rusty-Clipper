@@ -4,7 +4,7 @@ set -euo pipefail
 RS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$RS_DIR/.." && pwd)"
 PKG_NAME="rusty-clipper"
-VERSION="3.4.5"
+VERSION="3.5.0"
 ARCH="$(dpkg --print-architecture)"
 BIN_PATH="$RS_DIR/target/release/rusty-clipper"
 BUILD_ROOT="$(mktemp -d)"
