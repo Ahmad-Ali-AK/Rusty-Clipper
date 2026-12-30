@@ -3,11 +3,11 @@ name: Build and Release Rusty-Clipper
 on:
   push:
     tags:
-      - 'v*' # Triggers whenever you push a tag starting with 'v' (e.g., v1.0.0)
-  workflow_dispatch: # Allows you to also run it manually from the Actions tab
+      - 'v*'
+  workflow_dispatch:
 
 permissions:
-  contents: write # Required so the workflow can upload files to Releases
+  contents: write
 
 jobs:
   build-linux:
@@ -24,55 +24,53 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install system build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libgtk-3-dev \
-            libxcb-render0-dev \
-            libxcb-shape0-dev \
-            libxcb-xfixes0-dev \
-            libxkbcommon-dev \
-            libssl-dev \
-            libwayland-dev \
-            libfontconfig1-dev \
-            libasound2-dev \
-            libpipewire-0.3-dev \
-            libspa-0.2-dev \
-            libclang-dev \
-            pkg-config \
-            file \
-            fuse
-
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rusty-clipper-rs
 
-      - name: Build release binary
-        run: cargo build --release --locked
-
-      - name: Install cargo-deb
-        run: cargo install cargo-deb --locked
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils \
+            curl \
+            dpkg-dev \
+            file \
+            xz-utils
 
       - name: Build .deb package
-        run: cargo deb --no-build
+        run: |
+          chmod +x rusty-clipper-rs/build-deb.sh
+          ./rusty-clipper-rs/build-deb.sh
 
       - name: Build .AppImage package
         run: |
-          if [ -f "scripts/build-appimage.sh" ]; then
-            chmod +x scripts/build-appimage.sh
-            ./scripts/build-appimage.sh
-          else
-            echo "scripts/build-appimage.sh not found, skipping AppImage build."
-          fi
+          set -euo pipefail
+          curl -fsSL -o appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          chmod +x rusty-clipper-rs/build-appimage.sh
+          APPIMAGETOOL="$PWD/appimagetool" APPIMAGE_EXTRACT_AND_RUN=1 ./rusty-clipper-rs/build-appimage.sh
+          rm -f appimagetool
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rusty-clipper-linux
+          path: |
+            rusty-clipper_*.deb
+            Rusty-Clipper-*.AppImage
 
       - name: Upload binaries to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           prerelease: false
           make_latest: true
+          generate_release_notes: true
           files: |
-            target/debian/*.deb
-            *.AppImage
-            target/appimage/*.AppImage
+            rusty-clipper_*.deb
+            Rusty-Clipper-*.AppImage
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
