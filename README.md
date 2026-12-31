@@ -1,3 +1,5 @@
+
+[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/rusty-clipper/)
 # Rusty Clipper
 A fast, lightweight Windows 10 style clipboard manager for Linux with screenshot history, pinned items, and instant search.
 
